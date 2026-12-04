@@ -5,7 +5,7 @@
  * Description: Extends WP Travel with a REST-accessible trip schema, publication state for taxonomy terms, classification diagnostics, and compatibility helpers. By Nyuchi Web Services.
  * Version:     1.25.0
  * Author:      Nyuchi Web Services
- * Author URI:  https://nyuchi.com
+ * Author URI:  https://www.nyuchi.com
  * Developer:   Bryan Fawcett (@bryanfawcett)
  * License:     GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html

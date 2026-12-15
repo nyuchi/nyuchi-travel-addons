@@ -47,9 +47,17 @@ class WTA_Consent {
     /** Transient holding the last live-page scan for other consent tools. */
     const SCAN_TRANSIENT = 'wta_consent_scan';
 
+    /** Whether Site Kit emitted the default for this request. */
+    private $site_kit_defaults = false;
+
     public function __construct() {
-        add_action('wp_head', array($this, 'print_defaults'), 1);
+        add_action('wp_head', array($this, 'print_defaults'), 2);
         add_action('wp_enqueue_scripts', array($this, 'enqueue'));
+        add_action('wp_enqueue_scripts', array($this, 'bridge_consent_api'), PHP_INT_MAX);
+        add_filter('googlesitekit_consent_defaults', array($this, 'site_kit_defaults'));
+        add_filter('wp_has_consent', array($this, 'filter_server_consent'), 10, 2);
+        add_filter('wp_get_consent_type', array($this, 'consent_type'));
+        add_filter('wp_consent_api_registered_' . plugin_basename(WTA_DIR . 'wp-travel-addons.php'), '__return_true');
         add_action('wp_footer', array($this, 'print_config'), 5);
         add_filter('script_loader_tag', array($this, 'filter_script_tag'), 10, 3);
         add_shortcode('wta_cookie_settings', array(__CLASS__, 'shortcode'));
@@ -278,7 +286,7 @@ class WTA_Consent {
      *
      * @return string
      */
-    public static function defaults_js() {
+    public static function defaults_js($use_site_kit_default = false) {
         $base = array(
             'ad_storage'            => 'denied',
             'ad_user_data'          => 'denied',
@@ -290,7 +298,7 @@ class WTA_Consent {
 
         $base_call = $base + array('wait_for_update' => 500);
         $js        = 'window.dataLayer=window.dataLayer||[];window.gtag=window.gtag||function(){dataLayer.push(arguments);};';
-        $js       .= "gtag('consent','default'," . self::js_object($base_call) . ');';
+        $js       .= $use_site_kit_default ? '' : "gtag('consent','default'," . self::js_object($base_call) . ');';
 
         // Regions that start granted. Google applies the most specific entry.
         $analytics_regions = self::regions('regions_analytics');
@@ -307,21 +315,90 @@ class WTA_Consent {
             $groups[$code]['ad_personalization'] = 'granted';
         }
 
-        foreach ($groups as $code => $signals) {
+        foreach ($use_site_kit_default ? array() : $groups as $code => $signals) {
             $js .= "gtag('consent','default'," . self::js_object($signals + array('region' => array($code))) . ');';
         }
 
         // A returning visitor with a current choice: apply it before any tag
         // runs, so tags do not start denied and wait for the deferred script.
-        $version = wp_json_encode((string) self::settings()['policy_version']);
-        $js     .= 'try{var m=document.cookie.match(/(?:^|; )' . self::COOKIE . '=([^;]*)/);'
-            . 'if(m){var c=JSON.parse(decodeURIComponent(m[1]));'
-            . 'if(c&&String(c.version)===' . $version . '){'
-            . "gtag('consent','update',{analytics_storage:c.analytics?'granted':'denied',"
-            . "ad_storage:c.marketing?'granted':'denied',ad_user_data:c.marketing?'granted':'denied',"
-            . "ad_personalization:c.marketing?'granted':'denied'});}}}catch(e){}";
+        $js .= "(function(wtaEarlyChoice){if(wtaEarlyChoice){gtag('consent','update',{analytics_storage:wtaEarlyChoice.analytics?'granted':'denied',"
+            . "ad_storage:wtaEarlyChoice.marketing?'granted':'denied',ad_user_data:wtaEarlyChoice.marketing?'granted':'denied',"
+            . "ad_personalization:wtaEarlyChoice.marketing?'granted':'denied'});}})(" . self::browser_choice_js() . ');';
 
         return $js;
+    }
+
+    /** Keep in step with parse()/readStored() in the browser module. */
+    private static function browser_choice_js() {
+        $settings = self::settings();
+        $version  = wp_json_encode((string) $settings['policy_version']);
+        $lifetime = (int) $settings['lifetime_days'];
+
+        return '(function(){var key=' . wp_json_encode(self::COOKIE) . ',now=Date.now();'
+            . 'function parse(raw){try{if(!raw)return null;'
+            . 'var c=JSON.parse(raw.charAt(0)==="{"?raw:decodeURIComponent(raw));'
+            . 'if(!c||typeof c!=="object"||Array.isArray(c)||String(c.version)!==' . $version . ')return null;'
+            . 'var ts=Number(c.ts)*1000;if(!isFinite(ts)||ts<=0||ts>now||now-ts>' . $lifetime . '*86400000)return null;'
+            . 'return {analytics:c.analytics===true||c.analytics===1,marketing:c.marketing===true||c.marketing===1};'
+            . '}catch(e){return null;}}'
+            . 'var m=document.cookie.match(/(?:^|;\\s*)' . self::COOKIE . '=([^;]*)/),c=parse(m&&m[1]);'
+            . 'if(c)return c;try{return parse(window.localStorage.getItem(key));}catch(e){return null;}})()';
+    }
+
+    /** Render WP Consent API optional categories denied unless explicitly allowed. */
+    public function consent_type($type) {
+        return self::should_output() ? 'optin' : $type;
+    }
+
+    /** Use one global opt-in default when Site Kit Consent Mode is enabled. */
+    public function site_kit_defaults($defaults) {
+        if (self::should_output()) {
+            $this->site_kit_defaults = true;
+            unset($defaults['region']);
+            $defaults['analytics_storage'] = 'denied';
+            $defaults['ad_storage'] = 'denied';
+            $defaults['ad_user_data'] = 'denied';
+            $defaults['ad_personalization'] = 'denied';
+            $defaults['functionality_storage'] = 'granted';
+            $defaults['security_storage'] = 'granted';
+        }
+
+        return $defaults;
+    }
+
+    /** Never rely on a stale standalone WP Consent API category cookie in PHP. */
+    public function filter_server_consent($allowed, $category) {
+        if (!self::should_output() || !in_array($category, array('statistics', 'marketing'), true)) {
+            return $allowed;
+        }
+
+        $settings = self::settings();
+        $raw = isset($_COOKIE[self::COOKIE]) && is_string($_COOKIE[self::COOKIE]) ? wp_unslash($_COOKIE[self::COOKIE]) : '';
+        $choice = json_decode($raw, true);
+        $ts = is_array($choice) && isset($choice['ts']) && is_numeric($choice['ts']) ? (float) $choice['ts'] : 0;
+        $now = microtime(true);
+        if ($ts <= 0 || $ts > $now || $now - $ts > (int) $settings['lifetime_days'] * DAY_IN_SECONDS
+            || !isset($choice['version']) || !is_scalar($choice['version']) || (string) $choice['version'] !== (string) $settings['policy_version']) {
+            return false;
+        }
+
+        $key = 'statistics' === $category ? 'analytics' : 'marketing';
+        return isset($choice[$key]) && in_array($choice[$key], array(true, 1, 1.0), true);
+    }
+
+    public function bridge_consent_api() {
+        if (!self::should_output() || !wp_script_is('wp-consent-api', 'enqueued')) {
+            return;
+        }
+
+        // WP Consent API persists its own category values. Reconcile them before
+        // dependent scripts run, even when WTA consent expired or is absent.
+        $js = '(function(c){if(typeof window.wp_set_consent!=="function")return;'
+            . 'function set(cat,allowed){if(typeof window.wp_has_consent!=="function"||window.wp_has_consent(cat)!==allowed)'
+            . 'window.wp_set_consent(cat,allowed?"allow":"deny");}'
+            . 'set("statistics",!!(c&&c.analytics));set("marketing",!!(c&&c.marketing));'
+            . '})(' . self::browser_choice_js() . ');';
+        wp_add_inline_script('wp-consent-api', $js, 'after');
     }
 
     private static function js_object(array $data) {
@@ -333,7 +410,7 @@ class WTA_Consent {
             return;
         }
 
-        wp_print_inline_script_tag(self::defaults_js(), array('id' => 'wta-consent-defaults'));
+        wp_print_inline_script_tag(self::defaults_js($this->site_kit_defaults), array('id' => 'wta-consent-defaults'));
     }
 
     /* ----------------------------------------------------------- assets/config */

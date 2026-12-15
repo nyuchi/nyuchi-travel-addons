@@ -185,7 +185,7 @@ class ConsentTest extends WP_UnitTestCase {
     public function test_the_defaults_are_printed_in_the_head_first() {
         $consent = new WTA_Consent();
 
-        $this->assertSame(1, has_action('wp_head', array($consent, 'print_defaults')));
+        $this->assertSame(2, has_action('wp_head', array($consent, 'print_defaults')));
 
         $head = $this->head();
         $this->assertStringContainsString('id="wta-consent-defaults"', $head);
@@ -238,6 +238,37 @@ class ConsentTest extends WP_UnitTestCase {
         unlink($file);
 
         $this->assertSame(0, $code, implode("\n", $out));
+    }
+
+    public function test_wp_consent_api_bridge_reconciles_cached_and_expired_choices() {
+        if (!shell_exec('command -v node')) {
+            $this->markTestSkipped('node is not available.');
+        }
+
+        $consent = new WTA_Consent();
+        $this->assertSame('optin', $consent->consent_type(''));
+        $this->assertSame(PHP_INT_MAX, has_action('wp_enqueue_scripts', array($consent, 'bridge_consent_api')));
+        wp_register_script('wp-consent-api', 'https://example.com/consent.js', array(), null, true);
+        wp_enqueue_script('wp-consent-api');
+        $consent->bridge_consent_api();
+        $after = wp_scripts()->get_data('wp-consent-api', 'after');
+        wp_dequeue_script('wp-consent-api');
+        wp_deregister_script('wp-consent-api');
+
+        $file = tempnam(sys_get_temp_dir(), 'wtawp');
+        file_put_contents($file, implode("\n", $after));
+        exec('node ' . escapeshellarg(WTA_DIR . 'tests/js/wp-consent-bridge.test.js') . ' ' . escapeshellarg($file) . ' 2>&1', $out, $code);
+        unlink($file);
+        $this->assertSame(0, $code, implode("\n", $out));
+    }
+
+    public function test_site_kit_uses_one_global_default_then_wta_restores() {
+        $consent = new WTA_Consent();
+        $default = $consent->site_kit_defaults(array('region' => array('GB'), 'analytics_storage' => 'granted'));
+        $this->assertArrayNotHasKey('region', $default);
+        $this->assertSame('denied', $default['analytics_storage']);
+        $this->assertStringNotContainsString("gtag('consent','default'", WTA_Consent::defaults_js(true));
+        $this->assertStringContainsString("gtag('consent','update'", WTA_Consent::defaults_js(true));
     }
 
     public function test_the_browser_script_is_valid_and_its_pure_functions_pass() {

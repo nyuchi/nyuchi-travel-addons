@@ -289,7 +289,7 @@ everyone, so Varnish and Cloudflare page caches are unaffected. The script
 load on public pages only, never in wp-admin, feeds, the Customizer or the
 Elementor editor and preview. Changing **Policy version** asks everyone again.
 
-**Google Consent Mode v2.** At `wp_head` priority 1 the page sets
+**Google Consent Mode v2.** At `wp_head` priority 2 the page sets
 `ad_storage`, `ad_user_data`, `ad_personalization` and `analytics_storage` to
 `denied` and `functionality_storage` and `security_storage` to `granted`, with
 `wait_for_update: 500`, before any tag runs. A returning visitor's stored choice
@@ -371,6 +371,18 @@ withdrawn from the "Cookie settings" link, name the analytics and advertising
 providers, and, if the log is on, describe it as above with its 13 month
 retention. WordPress adds a suggested paragraph under Settings, Privacy, Policy
 Guide.
+
+**WordPress Consent API and Site Kit.** When this banner is enabled, use it
+as the sole consent management platform. With WP Consent API active, WTA mirrors
+the visitor's Analytics and Marketing choices to `statistics` and `marketing`
+and reconciles them before dependent scripts run on each page. Leave WTA
+regional pre-grants empty on opt-in deployments. With Site Kit Consent Mode enabled, Site Kit emits the global opt-in default
+and WTA restores the saved choice after it. Regional pre-grants are not
+supported in that combination. Staging must verify the order with the actual
+plugin versions before release; do not add another default snippet.
+Verify new, returning, declined, customised and revoked consent on cold and
+cached pages before release. Check GA4 realtime using a consenting session,
+not a fake production enquiry. This patch does not change conversion events.
 
 **Limitations.** Consent Mode only affects tags that read it. The banner is
 shown to every visitor (no region detection). Global Privacy Control is not

@@ -18,11 +18,12 @@
   /* ---------------------------------------------------------------- core */
 
   function readCookie(header, name) {
-    var parts = String(header || "").split("; ");
+    var parts = String(header || "").split(";");
     for (var i = 0; i < parts.length; i++) {
-      var eq = parts[i].indexOf("=");
-      if (eq > 0 && parts[i].slice(0, eq) === name) {
-        return parts[i].slice(eq + 1);
+      var part = parts[i].trim();
+      var eq = part.indexOf("=");
+      if (eq > 0 && part.slice(0, eq) === name) {
+        return part.slice(eq + 1);
       }
     }
     return null;
@@ -52,7 +53,7 @@
       return null;
     }
     var ts = Number(data.ts);
-    if (!isFinite(ts) || ts <= 0) {
+    if (!isFinite(ts) || ts <= 0 || ts * 1000 > (now || Date.now())) {
       return null;
     }
     if (lifetimeDays && (now || Date.now()) - ts * 1000 > lifetimeDays * DAY) {
@@ -238,6 +239,18 @@
 
   function applyChoice(s, source) {
     gtag("consent", "update", signals(s));
+    if (typeof window.wp_set_consent === "function") {
+      function setConsent(category, allowed) {
+        if (
+          typeof window.wp_has_consent !== "function" ||
+          window.wp_has_consent(category) !== allowed
+        ) {
+          window.wp_set_consent(category, allowed ? "allow" : "deny");
+        }
+      }
+      setConsent("statistics", s.analytics);
+      setConsent("marketing", s.marketing);
+    }
     window.dataLayer = window.dataLayer || [];
     window.dataLayer.push({
       event: "wta_consent_update",

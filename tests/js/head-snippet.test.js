@@ -41,7 +41,7 @@ assert.equal(calls.filter((c) => c[1] === "update").length, 0);
 const choice = encodeURIComponent(
   JSON.stringify({
     version: "1",
-    ts: 1,
+    ts: Math.floor(Date.now() / 1000),
     analytics: true,
     marketing: false,
     id: "x",
@@ -62,7 +62,7 @@ assert.equal(update[2].ad_storage, "denied");
 const old = encodeURIComponent(
   JSON.stringify({
     version: "0",
-    ts: 1,
+    ts: Math.floor(Date.now() / 1000),
     analytics: true,
     marketing: true,
     id: "x",
@@ -72,6 +72,17 @@ assert.equal(
   run("wta_consent=" + old).filter((c) => c[1] === "update").length,
   0,
 );
+
+// Expired and future-dated choices must not restore optional consent.
+const recent = JSON.parse(decodeURIComponent(choice));
+function stored(override) {
+  return "wta_consent=" + encodeURIComponent(JSON.stringify({ ...recent, ...override }));
+}
+assert.equal(run(stored({ ts: 1 })).filter((c) => c[1] === "update").length, 0);
+assert.equal(run(stored({ ts: recent.ts + 86400 })).filter((c) => c[1] === "update").length, 0);
+const strict = run(stored({ analytics: "false", marketing: "granted" })).find((c) => c[1] === "update");
+assert.equal(strict[2].analytics_storage, "denied");
+assert.equal(strict[2].ad_storage, "denied");
 
 // A corrupt cookie does not throw.
 assert.doesNotThrow(() => run("wta_consent=%E0%A4%A"));
